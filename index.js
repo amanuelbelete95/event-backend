@@ -24,6 +24,7 @@ import {
   getUser,
   updateUser,
 } from './controllers/userController.js';
+import { verifyToken } from './middleware/auth.js';
 
 // Configure express app
 const app = express();
@@ -57,10 +58,10 @@ app.put('/api/events/:id/update', updateEvent);
 app.delete('/api/events/:id/delete', deleteEvent);
 
 // Event Registration route
-app.post('/api/event-register', registerToEvent);
-app.get('/api/event-register', getallRegisteredEvents);
-app.get('/api/event-register/check', checkUserRegistration);
+app.post('/api/events/:id/register', verifyToken, registerToEvent);
+// app.get('/api/event/:id/registrations', getallRegisteredEvents);
+// app.get('/api/event/:id/registrations/check', checkUserRegistration);
 
 app.listen(PORT, () => {
-  console.log('Sever has started');
+  console.log('Server has started');
 });
