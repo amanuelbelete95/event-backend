@@ -2,93 +2,127 @@ import pool from '../db.js';
 import jwt from 'jsonwebtoken';
 
 export const registerToEvent = async (req, res) => {
+  const client = await pool.connect();
   try {
-    const { event_id, user_id, reason, registered_on, position } = req.body;
+    const { id } = req.params;
+    const userId = req.user?.id;
+    const { reason, position } = req.body;
 
-    if (!event_id || !user_id || !reason) {
-      return res
-        .status(404)
-        .json({ message: 'Please provide all required fields before joining' });
+    if (!id) {
+      return res.status(400).json({ message: 'Event ID is required in URL parameters' });
     }
 
-    const eventsResult = await pool.query(`select * from event where id = $1`, [
-      event_id,
-    ]);
-    const usersResult = await pool.query(`select * from users where id = $1`, [
-      user_id,
-    ]);
+    if (!reason || !reason.trim()) {
+      return res.status(400).json({ message: 'Reason is required for registration' });
+    }
 
-    const event = eventsResult.rows[0];
-    const user = usersResult.rows[0];
-    if (eventsResult.rows.length === 0) {
+    await client.query('BEGIN');
+
+    // 1. Lock and fetch event row to prevent concurrent capacity overbooking
+    const eventResult = await client.query(
+      `SELECT * FROM event WHERE id = $1 FOR UPDATE`,
+      [id]
+    );
+
+    if (eventResult.rows.length === 0) {
+      await client.query('ROLLBACK');
       return res.status(404).json({ message: 'Event not found' });
     }
 
+    const event = eventResult.rows[0];
+
+    // 2. Validate event status
     if (event.event_status !== 'published') {
-    return res.status(400).json({ message: 'Event is not published' });
+      await client.query('ROLLBACK');
+      return res.status(400).json({ message: 'Event is not published' });
     }
 
-    // the event date has
-
+    // 3. Validate event date
     const eventDate = new Date(event.event_date);
     const currentDate = new Date();
     if (eventDate < currentDate) {
+      await client.query('ROLLBACK');
       return res
         .status(400)
         .json({ message: 'Event date has passed. Registration is closed.' });
     }
-    // if the event capacity is reached then close the registration for the event
-    const eventCapacity = event.capacity;
-    const registrationCount = event.registration_count + 1; // add 1 to the current registration count
-    if (registrationCount > eventCapacity) {
-      return res
-        .status(400)
-        .json({ message: 'Event capacity reached. Registration is closed.' });
+
+    // 4. Validate capacity if set
+    if (event.capacity !== null && event.capacity !== undefined) {
+      const currentRegistrationCount = event.registration_count || 0;
+      if (currentRegistrationCount >= event.capacity) {
+        await client.query('ROLLBACK');
+        return res
+          .status(400)
+          .json({ message: 'Event capacity reached. Registration is closed.' });
+      }
     }
 
-    if (usersResult.rows.length === 0) {
+    // 5. Fetch user profile (excluding sensitive fields like password)
+    const userResult = await client.query(
+      `SELECT id, firstname, lastname, username, role FROM users WHERE id = $1`,
+      [userId]
+    );
+
+    if (userResult.rows.length === 0) {
+      await client.query('ROLLBACK');
       return res.status(404).json({ message: 'User not found' });
     }
 
-    const registeredEvents = await pool.query(
-      `select * from event_registration where event_id = $1 and user_id = $2`,
-      [event_id, user_id]
+    // 6. Check if user already registered for this event
+    const registeredEvents = await client.query(
+      `SELECT id FROM event_registration WHERE event_id = $1 AND user_id = $2`,
+      [id, userId]
     );
+
     if (registeredEvents.rows.length > 0) {
+      await client.query('ROLLBACK');
       return res
         .status(409)
         .json({ message: 'User already registered for this event' });
     }
 
-    const registration = await pool.query(
-      `insert into event_registration (event_id,user_id, reason, registered_on, position)  
-             values ($1, $2, $3, $4, $5)
-             returning *
-             `,
-      [event_id, user_id, reason, registered_on, position]
+    // 7. Insert registration
+    const registration = await client.query(
+      `INSERT INTO event_registration (event_id, user_id, reason, position, registered_on)
+       VALUES ($1, $2, $3, $4, CURRENT_TIMESTAMP)
+       RETURNING *`,
+      [id, userId, reason.trim(), position ? position.trim() : null]
     );
 
-    // update registration_count for the event by adding 1 to the current registration count
-    await pool.query(
-      `update event set registration_count = registration_count + 1 where id = $1`,
-      [event_id]
+    // 8. Increment event registration_count atomically
+    const updatedEventResult = await client.query(
+      `UPDATE event SET registration_count = COALESCE(registration_count, 0) + 1 WHERE id = $1 RETURNING *`,
+      [id]
     );
 
-    const updatedEvent = await pool.query(`select * from event where id = $1`, [
-      event_id,
-    ]);
+    await client.query('COMMIT');
 
     const registrationData = registration.rows[0];
-    registrationData['event'] = updatedEvent.rows[0];
-    registrationData['user'] = user;
+    registrationData.event = updatedEventResult.rows[0];
+    registrationData.user = userResult.rows[0];
 
-    res.json(registrationData);
+    return res.status(201).json({
+      message: 'Successfully registered for event',
+      registration: registrationData,
+    });
   } catch (error) {
-    console.log('error', error);
+    await client.query('ROLLBACK');
+    console.error('Registration error:', error);
+
+    // Handle Postgres unique constraint violation
+    if (error.code === '23505') {
+      return res
+        .status(409)
+        .json({ message: 'User already registered for this event' });
+    }
+
     return res.status(500).json({
       message: 'Internal Server Error: An unexpected error occurred.',
       code: 500,
     });
+  } finally {
+    client.release();
   }
 };
 
