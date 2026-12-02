@@ -57,63 +57,27 @@ export const insertEvent = async ({
   return rows[0];
 };
 
-export const findEventsByOrganization = async ({ organizationId, userId }) => {
+export const findEventsByOrganization = async ({ organizationId }) => {
   const { rows } = await pool.query(
     `SELECT
-       e.id,
-       e.organization_id,
-       e.created_by,
-       e.title,
-       e.location,
-       e.description,
-       e.deadline,
-       e.capacity,
-       e.current_count,
-       e.created_at,
-       e.updated_at,
-       EXISTS (
-         SELECT 1
-         FROM registrations r
-         WHERE r.event_id = e.id
-           AND r.user_id = $1
-       ) AS is_registered
-     FROM events e
-     WHERE e.organization_id = $2
-     ORDER BY e.deadline ASC`,
-    [userId, organizationId]
+       ${EVENT_COLUMNS}
+     FROM events
+     WHERE organization_id = $1
+     ORDER BY deadline ASC`,
+    [organizationId]
   );
 
   return rows;
 };
 
-export const findEventByIdAndOrganization = async ({
-  id,
-  organizationId,
-  userId,
-}) => {
+export const findEventByIdAndOrganization = async ({ id, organizationId }) => {
   const { rows } = await pool.query(
     `SELECT
-       e.id,
-       e.organization_id,
-       e.created_by,
-       e.title,
-       e.location,
-       e.description,
-       e.deadline,
-       e.capacity,
-       e.current_count,
-       e.created_at,
-       e.updated_at,
-       EXISTS (
-         SELECT 1
-         FROM registrations r
-         WHERE r.event_id = e.id
-           AND r.user_id = $1
-       ) AS is_registered
-     FROM events e
-     WHERE e.id = $2
-       AND e.organization_id = $3`,
-    [userId, id, organizationId]
+       ${EVENT_COLUMNS}
+     FROM events
+     WHERE id = $1
+       AND organization_id = $2`,
+    [id, organizationId]
   );
 
   return rows[0] ?? null;

@@ -26,7 +26,7 @@ CREATE TABLE IF NOT EXISTS organization_members (
     REFERENCES users(id)
     ON DELETE CASCADE,
   role VARCHAR(50) NOT NULL DEFAULT 'member'
-    CHECK (role IN ('owner', 'admin', 'member')),
+    CHECK (role IN ('owner', 'admin', 'scanner', 'member')),
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   UNIQUE (organization_id, user_id)
 );
@@ -56,17 +56,34 @@ CREATE TABLE IF NOT EXISTS registrations (
   event_id UUID NOT NULL
     REFERENCES events(id)
     ON DELETE RESTRICT,
-  user_id UUID NOT NULL
+  attendee_name TEXT NOT NULL,
+  phone_number TEXT NOT NULL,
+  email TEXT,
+  ticket_code VARCHAR(12) NOT NULL UNIQUE,
+  qr_token UUID NOT NULL UNIQUE DEFAULT gen_random_uuid(),
+  status VARCHAR(20) NOT NULL DEFAULT 'registered'
+    CONSTRAINT chk_registrations_status CHECK (
+      status IN ('pending_payment', 'registered', 'attended', 'cancelled')
+    ),
+  payment_status VARCHAR(20) NOT NULL DEFAULT 'free'
+    CONSTRAINT chk_registrations_payment_status CHECK (
+      payment_status IN ('free', 'unpaid', 'paid', 'refunded')
+    ),
+  payment_ref TEXT UNIQUE,
+  checked_in_at TIMESTAMPTZ,
+  checked_in_by UUID
     REFERENCES users(id)
-    ON DELETE CASCADE,
-  registered_on TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  position VARCHAR(250),
-  reason TEXT NOT NULL,
-  UNIQUE (event_id, user_id)
+    ON DELETE SET NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_registrations_active_event_phone
+  ON registrations (event_id, phone_number)
+  WHERE status != 'cancelled';
 
 CREATE INDEX IF NOT EXISTS idx_organization_members_user_id ON organization_members(user_id);
 CREATE INDEX IF NOT EXISTS idx_events_organization_id ON events(organization_id);
 CREATE INDEX IF NOT EXISTS idx_events_deadline ON events(deadline);
 CREATE INDEX IF NOT EXISTS idx_registrations_event_id ON registrations(event_id);
-CREATE INDEX IF NOT EXISTS idx_registrations_user_id ON registrations(user_id);
+CREATE INDEX IF NOT EXISTS idx_registrations_phone_number ON registrations(phone_number);

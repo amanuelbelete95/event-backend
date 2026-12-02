@@ -104,7 +104,6 @@ export const getAllEvents = async (req, res) => {
   try {
     const events = await findEventsByOrganization({
       organizationId: req.organizationId,
-      userId: req.user.id,
     });
 
     return res.status(200).json(events.map(formatEventResponse));
@@ -118,7 +117,6 @@ export const getSingleEvent = async (req, res) => {
     const event = await findEventByIdAndOrganization({
       id: req.params.id,
       organizationId: req.organizationId,
-      userId: req.user.id,
     });
 
     if (!event) {
