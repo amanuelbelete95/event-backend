@@ -1,50 +1,72 @@
-create database events;
+-- Multi-tenant Event Backend PostgreSQL Schema
+CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
-create table event (
-  id serial primary key,
-  name VARCHAR(200),
-  date date,
-  status VARCHAR(200),
-  description TEXT
+CREATE TABLE IF NOT EXISTS organizations (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  name VARCHAR(200) NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-create table users (
-  id serial primary key,
-  username VARCHAR(200) unique not null,
-  password VARCHAR(250) not null,
-  confirmPassword VARCHAR(250) not null,
-  role VARCHAR(200) default user,
+CREATE TABLE IF NOT EXISTS users (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  username VARCHAR(200) UNIQUE NOT NULL,
+  password VARCHAR(250) NOT NULL,
+  firstname VARCHAR(200),
+  lastname VARCHAR(200),
+  role VARCHAR(50) NOT NULL DEFAULT 'user',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-create table event_registration (
-  id bigserial primary key,
-  event_id integer not null
-    references event(id)
-    on delete cascade,
-    
-  user_id integer not null
-    references users(id)
-    on delete cascade,
+CREATE TABLE IF NOT EXISTS organization_members (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  organization_id UUID NOT NULL
+    REFERENCES organizations(id)
+    ON DELETE CASCADE,
+  user_id UUID NOT NULL
+    REFERENCES users(id)
+    ON DELETE CASCADE,
+  role VARCHAR(50) NOT NULL DEFAULT 'member'
+    CHECK (role IN ('owner', 'admin', 'member')),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE (organization_id, user_id)
+);
 
-  registered_on date default timestamp now(),
+CREATE TABLE IF NOT EXISTS events (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  organization_id UUID NOT NULL
+    REFERENCES organizations(id)
+    ON DELETE CASCADE,
+  created_by UUID
+    REFERENCES users(id)
+    ON DELETE SET NULL,
+  title VARCHAR(200) NOT NULL,
+  location VARCHAR(255) NOT NULL,
+  description TEXT,
+  deadline TIMESTAMPTZ NOT NULL,
+  capacity INTEGER NOT NULL
+    CONSTRAINT chk_events_capacity_positive CHECK (capacity > 0),
+  current_count INTEGER NOT NULL DEFAULT 0
+    CONSTRAINT chk_events_current_count_bounds CHECK (current_count >= 0 AND current_count <= capacity),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS registrations (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  event_id UUID NOT NULL
+    REFERENCES events(id)
+    ON DELETE RESTRICT,
+  user_id UUID NOT NULL
+    REFERENCES users(id)
+    ON DELETE CASCADE,
+  registered_on TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   position VARCHAR(250),
-  reason text not null,
-
-  unique (event_id, user_id)
+  reason TEXT NOT NULL,
+  UNIQUE (event_id, user_id)
 );
 
-
--- Alter the table to register the status of the event
-
-ALTER TABLE event
-ADD COLUMN registration_status BOOLEAN DEFAULT FALSE;
-
--- add registration count to the event table
-ALTER TABLE event
-ADD COLUMN registration_count INTEGER DEFAULT 0;
-
-
--- add a column to the users table to store fisrtname and lastname
-ALTER TABLE users
-ADD COLUMN firstname VARCHAR(200),
-ADD COLUMN lastname VARCHAR(200);
+CREATE INDEX IF NOT EXISTS idx_organization_members_user_id ON organization_members(user_id);
+CREATE INDEX IF NOT EXISTS idx_events_organization_id ON events(organization_id);
+CREATE INDEX IF NOT EXISTS idx_events_deadline ON events(deadline);
+CREATE INDEX IF NOT EXISTS idx_registrations_event_id ON registrations(event_id);
+CREATE INDEX IF NOT EXISTS idx_registrations_user_id ON registrations(user_id);

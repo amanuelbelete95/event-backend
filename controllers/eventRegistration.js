@@ -1,186 +1,170 @@
 import pool from '../db.js';
-import jwt from 'jsonwebtoken';
+import { isValidUuidV4 } from '../validators/eventValidator.js';
 
 export const registerToEvent = async (req, res) => {
+  const client = await pool.connect();
+  let inTransaction = false;
+
   try {
-    const { event_id, user_id, reason, registered_on, position } = req.body;
+    const { event_id, reason, position } = req.body;
+    const userId = req.user.id;
+    const organizationId = req.organizationId;
 
-    if (!event_id || !user_id || !reason) {
-      return res
-        .status(404)
-        .json({ message: 'Please provide all required fields before joining' });
+    if (!event_id || !reason || typeof reason !== 'string' || !reason.trim()) {
+      return res.status(400).json({
+        message: 'event_id and reason are required.',
+        code: 400,
+      });
     }
 
-    const eventsResult = await pool.query(`select * from event where id = $1`, [
-      event_id,
-    ]);
-    const usersResult = await pool.query(`select * from users where id = $1`, [
-      user_id,
-    ]);
-
-    const event = eventsResult.rows[0];
-    const user = usersResult.rows[0];
-    if (eventsResult.rows.length === 0) {
-      return res.status(404).json({ message: 'Event not found' });
+    if (!isValidUuidV4(event_id)) {
+      return res.status(400).json({
+        message: 'event_id must be a valid UUID v4.',
+        code: 400,
+      });
     }
 
-    if (event.event_status !== 'published') {
-    return res.status(400).json({ message: 'Event is not published' });
-    }
+    await client.query('BEGIN');
+    inTransaction = true;
 
-    // the event date has
-
-    const eventDate = new Date(event.event_date);
-    const currentDate = new Date();
-    if (eventDate < currentDate) {
-      return res
-        .status(400)
-        .json({ message: 'Event date has passed. Registration is closed.' });
-    }
-    // if the event capacity is reached then close the registration for the event
-    const eventCapacity = event.capacity;
-    const registrationCount = event.registration_count + 1; // add 1 to the current registration count
-    if (registrationCount > eventCapacity) {
-      return res
-        .status(400)
-        .json({ message: 'Event capacity reached. Registration is closed.' });
-    }
-
-    if (usersResult.rows.length === 0) {
-      return res.status(404).json({ message: 'User not found' });
-    }
-
-    const registeredEvents = await pool.query(
-      `select * from event_registration where event_id = $1 and user_id = $2`,
-      [event_id, user_id]
-    );
-    if (registeredEvents.rows.length > 0) {
-      return res
-        .status(409)
-        .json({ message: 'User already registered for this event' });
-    }
-
-    const registration = await pool.query(
-      `insert into event_registration (event_id,user_id, reason, registered_on, position)  
-             values ($1, $2, $3, $4, $5)
-             returning *
-             `,
-      [event_id, user_id, reason, registered_on, position]
+    const eventResult = await client.query(
+      `SELECT id, organization_id, title, location, description, deadline, capacity, current_count
+       FROM events
+       WHERE id = $1 AND organization_id = $2
+       FOR UPDATE`,
+      [event_id, organizationId]
     );
 
-    // update registration_count for the event by adding 1 to the current registration count
-    await pool.query(
-      `update event set registration_count = registration_count + 1 where id = $1`,
-      [event_id]
-    );
-
-    const updatedEvent = await pool.query(`select * from event where id = $1`, [
-      event_id,
-    ]);
-
-    const registrationData = registration.rows[0];
-    registrationData['event'] = updatedEvent.rows[0];
-    registrationData['user'] = user;
-
-    res.json(registrationData);
-  } catch (error) {
-    console.log('error', error);
-    return res.status(500).json({
-      message: 'Internal Server Error: An unexpected error occurred.',
-      code: 500,
-    });
-  }
-};
-
-// get all registered events for a user that signed in:
-// export const getallRegisteredEvents = async (req, res) => {
-//   try {
-//     const token = req.headers.authorization?.split(' ')[1];
-//     if (!token) {
-//       return res.status(401).json({ message: 'Unauthorized' });
-//     }
-
-//     const decoded = jwt.verify(token, process.env.JWT_SECRET);
-//     const userId = decoded.id;
-
-//     const result = await pool.query(
-//       `SELECT er.*, e.name, e.description, e.event_date, e.location, e.capacity, e.registration_count, e.event_status
-//        FROM event_registration er
-//        JOIN event e ON er.event_id = e.id
-//        WHERE er.user_id = $1`,
-//       [userId]
-//     );
-
-//     if (result.rows.length === 0) {
-//       return res.status(404).json({
-//         message: 'No registered event found.',
-//         code: 404,
-//       });
-//     }
-
-//     return res.json(result.rows);
-//   } catch (error) {
-//     console.log('error', error);
-//     return res.status(500).json({
-//       message: 'Internal Server Error: An unexpected error occurred.',
-//       code: 500,
-//     });
-//   }
-// };
-
-export const getallRegisteredEvents = async (req, res) => {
-  try {
-    const token = req.headers.authorization?.split(' ')[1];
-    if (!token) {
-      return res.status(401).json({ message: 'Unauthorized' });
-    }
-
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
-    const userId = decoded.id;
-
-    const result = await pool.query(
-      `SELECT er.*, e.name, e.description, e.event_date, e.location, 
-              e.capacity, e.registration_count, e.event_status
-       FROM event_registration er
-       LEFT JOIN event e ON er.event_id = e.id
-       WHERE er.user_id = $1`,
-      [userId]
-    );
-
-    if (result.rows.length === 0) {
+    if (eventResult.rows.length === 0) {
+      await client.query('ROLLBACK');
+      inTransaction = false;
       return res.status(404).json({
-        message: 'No registered event found.',
+        message: 'Event not found in your organization.',
         code: 404,
       });
     }
 
-    const now = new Date();
+    const event = eventResult.rows[0];
+    if (new Date(event.deadline) <= new Date()) {
+      await client.query('ROLLBACK');
+      inTransaction = false;
+      return res.status(400).json({
+        message: 'Event deadline has passed. Registration is closed.',
+        code: 400,
+      });
+    }
 
-    const eventsWithStatus = result.rows.map((event) => {
-      let status;
-      // 1. Event removed (no matching event row)
-      if (!event.event_date) {
-        status = 'removed';
-      } 
-      // 2. Completed
-      else if (new Date(event.event_date) < now) {
-        status = 'completed';
-      } 
-      // 3. Upcoming
-      else {
-        status = 'upcoming';
-      }
+    if (event.current_count >= event.capacity) {
+      await client.query('ROLLBACK');
+      inTransaction = false;
+      return res.status(409).json({
+        message: 'Event capacity reached. Registration is closed.',
+        code: 409,
+      });
+    }
 
-      return {
-        ...event,
-        status,
-      };
+    const registrationResult = await client.query(
+      `INSERT INTO registrations (event_id, user_id, reason, position)
+       VALUES ($1, $2, $3, $4)
+       RETURNING id, event_id, user_id, registered_on, position, reason`,
+      [event_id, userId, reason.trim(), position ?? null]
+    );
+
+    const updatedEventResult = await client.query(
+      `UPDATE events
+       SET current_count = current_count + 1, updated_at = NOW()
+       WHERE id = $1 AND organization_id = $2
+       RETURNING id, organization_id, created_by, title, location, description, deadline, capacity, current_count, created_at, updated_at`,
+      [event_id, organizationId]
+    );
+
+    await client.query('COMMIT');
+    inTransaction = false;
+
+    return res.status(201).json({
+      ...registrationResult.rows[0],
+      event: updatedEventResult.rows[0],
     });
-
-    return res.json(eventsWithStatus);
-
   } catch (error) {
-    console.log('error', error);
+    if (inTransaction) {
+      await client.query('ROLLBACK').catch(() => {});
+    }
+
+    if (error?.code === '23505') {
+      return res.status(409).json({
+        message: 'User already registered for this event.',
+        code: 409,
+      });
+    }
+
+    if (error?.code === '23514') {
+      return res.status(409).json({
+        message: 'Event capacity reached. Registration is closed.',
+        code: 409,
+      });
+    }
+
+    if (error?.code === '22P02' || error?.code === '23503') {
+      return res.status(400).json({
+        message: 'Invalid event or user reference.',
+        code: 400,
+      });
+    }
+
+    console.error('registerToEvent error:', error);
+    return res.status(500).json({
+      message: 'Internal Server Error: An unexpected error occurred.',
+      code: 500,
+    });
+  } finally {
+    client.release();
+  }
+};
+
+export const getallRegisteredEvents = async (req, res) => {
+  try {
+    const userId = req.user.id;
+    const organizationId = req.organizationId;
+
+    const result = await pool.query(
+      `SELECT
+         r.id,
+         r.event_id,
+         r.user_id,
+         r.registered_on,
+         r.position,
+         r.reason,
+         e.organization_id,
+         e.title,
+         e.description,
+         e.deadline,
+         e.location,
+         e.capacity,
+         e.current_count
+       FROM registrations r
+       JOIN events e ON r.event_id = e.id
+       WHERE r.user_id = $1
+         AND e.organization_id = $2
+       ORDER BY e.deadline ASC`,
+      [userId, organizationId]
+    );
+
+    const now = new Date();
+    const eventsWithStatus = result.rows.map((row) => ({
+      ...row,
+      status: new Date(row.deadline) < now ? 'completed' : 'upcoming',
+    }));
+
+    return res.status(200).json(eventsWithStatus);
+  } catch (error) {
+    if (error?.code === '22P02') {
+      return res.status(400).json({
+        message: 'Invalid UUID format.',
+        code: 400,
+      });
+    }
+
+    console.error('getallRegisteredEvents error:', error);
     return res.status(500).json({
       message: 'Internal Server Error: An unexpected error occurred.',
       code: 500,
@@ -190,23 +174,44 @@ export const getallRegisteredEvents = async (req, res) => {
 
 export const checkUserRegistration = async (req, res) => {
   try {
-    const { eventId, userId } = req.query;
+    const eventId = req.query.eventId;
+    const userId = req.query.userId ?? req.user.id;
+    const organizationId = req.organizationId;
 
     if (!eventId || !userId) {
-      return res
-        .status(400)
-        .json({ message: 'eventId and userId are required' });
+      return res.status(400).json({
+        message: 'eventId and userId are required.',
+        code: 400,
+      });
+    }
+
+    if (!isValidUuidV4(eventId) || !isValidUuidV4(userId)) {
+      return res.status(400).json({
+        message: 'eventId and userId must be valid UUID v4 values.',
+        code: 400,
+      });
     }
 
     const result = await pool.query(
-      `select * from event_registration where event_id = $1 and user_id = $2`,
-      [eventId, userId]
+      `SELECT 1
+       FROM registrations r
+       JOIN events e ON e.id = r.event_id
+       WHERE r.event_id = $1
+         AND r.user_id = $2
+         AND e.organization_id = $3`,
+      [eventId, userId, organizationId]
     );
 
-    const hasRegistered = result.rows.length > 0;
-    res.json({ hasRegistered });
+    return res.status(200).json({ hasRegistered: result.rows.length > 0 });
   } catch (error) {
-    console.log('error', error);
+    if (error?.code === '22P02') {
+      return res.status(400).json({
+        message: 'Invalid UUID format.',
+        code: 400,
+      });
+    }
+
+    console.error('checkUserRegistration error:', error);
     return res.status(500).json({
       message: 'Internal Server Error: An unexpected error occurred.',
       code: 500,

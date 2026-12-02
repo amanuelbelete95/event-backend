@@ -1,185 +1,186 @@
-import pool from '../db.js';
-import jwt from 'jsonwebtoken';
-export const createEvent = async (req, res) => {
-  try {
-    const { name, location, event_date, event_status, description, capacity } = req.body;
-    if (!name || !location || !event_date || !event_status || !capacity) {
-      return res.status(400).json({
-        message: 'Bad Request: All fields are required.',
-        code: 400,
-      });
-    }
-    const newEvent = await pool.query(
-      `insert into event (name,location,event_date,event_status, capacity, description)  
-       values ($1, $2, $3, $4, $5, $6)
-       returning *
-      `,
-      [name, location, event_date, event_status, capacity, description]
-    );
-    res.json(newEvent.rows[0]);
-  } catch (error) {
+import {
+  deleteEventByIdAndOrganization,
+  findEventByIdAndOrganization,
+  findEventsByOrganization,
+  insertEvent,
+  updateEventByIdAndOrganization,
+} from '../repositories/eventRepository.js';
 
-    console.log("event", error)
-    return res.status(500).json({
-      message: 'Internal Server Error: An unexpected error occurred.',
-      code: 500,
+const formatEventResponse = (row) => {
+  const event = {
+    id: row.id,
+    organization_id: row.organization_id,
+    created_by: row.created_by,
+    title: row.title,
+    location: row.location,
+    description: row.description,
+    deadline: row.deadline,
+    capacity: row.capacity,
+    current_count: row.current_count,
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+  };
+
+  if (Object.prototype.hasOwnProperty.call(row, 'is_registered')) {
+    event.is_registered = row.is_registered;
+  }
+
+  return event;
+};
+
+const handlePgError = (res, error, operation) => {
+  if (error?.code === '22P02') {
+    return res.status(400).json({
+      message: 'Bad Request: Invalid UUID or input syntax.',
+      code: 400,
     });
   }
-};
-// get All Events
 
-export const getallEvents = async (req, res) => {
-  try {
-    const token = req.headers.authorization?.split(' ')[1];
-    if (!token) {
-      return res.status(401).json({ message: 'Unauthorized' });
-    }
-
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
-    const userId = decoded.id;
-
-    const allEvents = await pool.query(`
-      SELECT 
-      e.*, 
-      EXISTS (
-          SELECT 1 
-          FROM event_registration er 
-          WHERE er.event_id = e.id 
-            AND er.user_id = $1
-      ) AS is_registered
-      FROM event e;
-      `, [userId]);
-    if (allEvents.rows.length === 0) {
-      return res.status(404).json({
-        message: 'No events found.',
-        code: 404,
+  if (error?.code === '23503') {
+    if (operation === 'delete') {
+      return res.status(409).json({
+        message:
+          'Conflict: Cannot delete event because it has active registrations.',
+        code: 409,
       });
     }
-    res.json(allEvents.rows);
-  } catch (error) {
-    console.log("error", error);
-    return res.status(500).json({
-      message: 'Internal Server Error: An unexpected error occurred.',
-      code: 500,
+
+    return res.status(400).json({
+      message: 'Bad Request: Referenced organization or user does not exist.',
+      code: 400,
     });
+  }
+
+  if (error?.code === '23514') {
+    if (error.constraint === 'chk_events_current_count_bounds') {
+      return res.status(409).json({
+        message:
+          'Conflict: capacity cannot be reduced below current registration count.',
+        code: 409,
+      });
+    }
+
+    return res.status(400).json({
+      message: 'Bad Request: Event data violates schema constraints.',
+      code: 400,
+    });
+  }
+
+  if (error?.code === '23505') {
+    return res.status(409).json({
+      message: 'Conflict: Resource already exists.',
+      code: 409,
+    });
+  }
+
+  console.error(`eventController.${operation} error:`, error);
+  return res.status(500).json({
+    message: 'Internal Server Error: An unexpected error occurred.',
+    code: 500,
+  });
+};
+
+export const createEvent = async (req, res) => {
+  try {
+    const { title, location, description, deadline, capacity } = req.body;
+
+    const created = await insertEvent({
+      organizationId: req.organizationId,
+      createdBy: req.user.id,
+      title,
+      location,
+      description,
+      deadline,
+      capacity,
+    });
+
+    return res.status(201).json(formatEventResponse(created));
+  } catch (error) {
+    return handlePgError(res, error, 'create');
+  }
+};
+
+export const getAllEvents = async (req, res) => {
+  try {
+    const events = await findEventsByOrganization({
+      organizationId: req.organizationId,
+      userId: req.user.id,
+    });
+
+    return res.status(200).json(events.map(formatEventResponse));
+  } catch (error) {
+    return handlePgError(res, error, 'list');
   }
 };
 
 export const getSingleEvent = async (req, res) => {
   try {
-    const { id } = req.params;
-    if (!id) {
-      return res.status(400).json({
-        message: 'Bad Request: Event ID is required.',
-        code: 400,
-      });
-    }
+    const event = await findEventByIdAndOrganization({
+      id: req.params.id,
+      organizationId: req.organizationId,
+      userId: req.user.id,
+    });
 
-    const token = req.headers.authorization?.split(' ')[1];
-    if (!token) {
-      return res.status(401).json({ message: 'Unauthorized' });
-    }
-
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
-    const userId = decoded.id;
-
-    const getEvent = await pool.query(
-      `SELECT 
-       e.*, 
-      EXISTS (
-          SELECT 1 
-          FROM event_registration er 
-          WHERE er.event_id = e.id 
-          AND er.user_id = $1
-      ) AS is_registered
-      FROM event e where id = $2`,
-      [userId, id]
-    );
-
-    if (getEvent.rows.length === 0) {
+    if (!event) {
       return res.status(404).json({
-        message: `Event with ID ${id} not found.`,
+        message: `Event with ID ${req.params.id} not found.`,
         code: 404,
       });
     }
 
-    res.status(200).json(getEvent.rows[0]);
+    return res.status(200).json(formatEventResponse(event));
   } catch (error) {
-    return res.status(500).json({
-      message: 'Internal Server Error: An unexpected error occurred.',
-      code: 500,
-    });
+    return handlePgError(res, error, 'get');
   }
 };
 
 export const updateEvent = async (req, res) => {
   try {
-    const { id } = req.params;
-    if (!id) {
-      return res.status(400).json({
-        message: 'Bad Request: Event ID is required.',
-        code: 400,
-      });
-    }
-    const { name, location, event_date, event_status, description } = req.body;
-
-    if (!name || !location) {
-      return res.status(404).json({
-        message: 'Bad Request: Event name and location are required.',
-        code: 400,
-      });
-    }
-    const updatedEvent = await pool.query(
-      `update event 
-       set name = $1,location = $2, event_status = $3, event_date = $4, description = $5
-       where id = $6
-       returning
-       *
-      `,
-      [name, location, event_status, event_date, description, id]
-    );
-    res.json(updatedEvent.rows[0]);
-  } catch (error) {
-    console.log("error", error);
-    return res.status(500).json({
-      message: 'Internal Server Error: An unexpected error occurred.',
-      code: 500,
+    const result = await updateEventByIdAndOrganization({
+      id: req.params.id,
+      organizationId: req.organizationId,
+      fields: req.body,
     });
+
+    if (result.status === 'not_found') {
+      return res.status(404).json({
+        message: `Event with ID ${req.params.id} not found.`,
+        code: 404,
+      });
+    }
+
+    if (result.status === 'capacity_conflict') {
+      return res.status(409).json({
+        message: `Conflict: capacity cannot be less than current_count (${result.currentCount}).`,
+        code: 409,
+      });
+    }
+
+    return res.status(200).json(formatEventResponse(result.event));
+  } catch (error) {
+    return handlePgError(res, error, 'update');
   }
 };
 
 export const deleteEvent = async (req, res) => {
   try {
-    const { id } = req.params;
-    if (!id) {
-      return res.status(400).json({
-        message: 'Bad Request: Event ID is required.',
-        code: 400,
-      });
-    }
-    const deletedEvent = await pool.query(
-      `
-       delete from event 
-       where id = $1
-       returning
-         *
-      `,
-      [id]
-    );
-    if (deletedEvent.rowCount === 0) {
+    const deleted = await deleteEventByIdAndOrganization({
+      id: req.params.id,
+      organizationId: req.organizationId,
+    });
+
+    if (!deleted) {
       return res.status(404).json({
-        message: 'Event is already deleted.',
+        message: `Event with ID ${req.params.id} not found.`,
         code: 404,
       });
     }
-    return res.status(200).json({ message: "deleted successfully" });
+
+    return res.status(200).json({
+      message: 'Event deleted successfully.',
+      event: deleted,
+    });
   } catch (error) {
-    console.log(error)
-    return res
-      .status(500)
-      .json({
-        message: 'Internal Server Error: An unexpected error occurred.',
-        code: 500,
-      });
+    return handlePgError(res, error, 'delete');
   }
 };

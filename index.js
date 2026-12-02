@@ -2,17 +2,10 @@ import 'dotenv/config';
 import cors from 'cors';
 import express from 'express';
 import {
-  logInUser,
   getMe,
+  logInUser,
   registerUser,
 } from './controllers/authController.js';
-import {
-  createEvent,
-  deleteEvent,
-  getallEvents,
-  getSingleEvent,
-  updateEvent,
-} from './controllers/eventController.js';
 import {
   checkUserRegistration,
   getallRegisteredEvents,
@@ -20,47 +13,55 @@ import {
 } from './controllers/eventRegistration.js';
 import {
   deleteUser,
-  getallUsers,
   getUser,
+  getallUsers,
   updateUser,
 } from './controllers/userController.js';
+import {
+  authenticate,
+  resolveOrganization,
+} from './middleware/authMiddleware.js';
+import eventRoutes from './routes/eventRoutes.js';
 
-// Configure express app
 const app = express();
 app.use(cors());
 app.use(express.json());
-const PORT = 4000;
+const PORT = process.env.PORT || 4000;
 
-// Auth route
+// Auth routes
 app.post('/api/register', registerUser);
 app.post('/api/login', logInUser);
 
-// User route
-app.get('/api/me', getMe);
+// User routes
+app.get('/api/me', authenticate, getMe);
 app.get('/api/users', getallUsers);
-
-// Update a user
 app.put('/api/users/:id', updateUser);
-// Get a single user
 app.get('/api/users/:id', getUser);
-// Delete a user
 app.delete('/api/users/:id/delete', deleteUser);
-// Event Route
-app.post('/api/events', createEvent);
-// get All Events
-app.get('/api/events', getallEvents);
-// get single event
-app.get('/api/events/:id', getSingleEvent);
-// Update an event
-app.put('/api/events/:id/update', updateEvent);
-// delete event
-app.delete('/api/events/:id/delete', deleteEvent);
 
-// Event Registration route
-app.post('/api/event-register', registerToEvent);
-app.get('/api/event-register', getallRegisteredEvents);
-app.get('/api/event-register/check', checkUserRegistration);
+// Multi-tenant Event routes
+app.use('/api/events', eventRoutes);
+
+// Event Registration routes (tenant-scoped)
+app.post(
+  '/api/event-register',
+  authenticate,
+  resolveOrganization(['owner', 'admin', 'member']),
+  registerToEvent
+);
+app.get(
+  '/api/event-register',
+  authenticate,
+  resolveOrganization(['owner', 'admin', 'member']),
+  getallRegisteredEvents
+);
+app.get(
+  '/api/event-register/check',
+  authenticate,
+  resolveOrganization(['owner', 'admin', 'member']),
+  checkUserRegistration
+);
 
 app.listen(PORT, () => {
-  console.log('Sever has started');
+  console.log(`Server has started on port ${PORT}`);
 });
