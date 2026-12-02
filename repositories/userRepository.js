@@ -78,6 +78,7 @@ export const findUserOrganizations = async (userId) => {
        om.organization_id,
        o.name AS organization_name,
        o.slug,
+       o.is_verified,
        om.role
      FROM organization_members om
      JOIN organizations o ON o.id = om.organization_id

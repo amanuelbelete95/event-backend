@@ -32,7 +32,7 @@ router.get(
   '/',
   authenticate,
   validate({ headers: organizationHeaderSchema }),
-  resolveOrganization(['owner', 'admin', 'member']),
+  resolveOrganization(['owner', 'admin', 'scanner']),
   getAllEvents
 );
 
@@ -40,7 +40,7 @@ router.get(
   '/:id',
   authenticate,
   validate({ headers: organizationHeaderSchema, params: eventIdParamSchema }),
-  resolveOrganization(['owner', 'admin', 'member']),
+  resolveOrganization(['owner', 'admin', 'scanner']),
   getSingleEvent
 );
 

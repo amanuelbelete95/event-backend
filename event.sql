@@ -3,9 +3,11 @@ CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
 CREATE TABLE IF NOT EXISTS organizations (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  name VARCHAR(200) NOT NULL,
+  name TEXT NOT NULL,
   slug TEXT NOT NULL UNIQUE,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  is_verified BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 CREATE TABLE IF NOT EXISTS users (
@@ -26,10 +28,14 @@ CREATE TABLE IF NOT EXISTS organization_members (
   user_id UUID NOT NULL
     REFERENCES users(id)
     ON DELETE CASCADE,
-  role VARCHAR(50) NOT NULL DEFAULT 'member'
-    CHECK (role IN ('owner', 'admin', 'scanner', 'member')),
+  role VARCHAR(20) NOT NULL DEFAULT 'scanner'
+    CONSTRAINT chk_organization_members_role CHECK (role IN ('owner', 'admin', 'scanner')),
+  invited_by UUID
+    REFERENCES users(id)
+    ON DELETE SET NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  UNIQUE (organization_id, user_id)
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  CONSTRAINT uq_organization_members_org_user UNIQUE (organization_id, user_id)
 );
 
 CREATE TABLE IF NOT EXISTS events (
