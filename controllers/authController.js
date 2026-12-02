@@ -1,182 +1,150 @@
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
-import pool from '../db.js';
+import {
+  findUserByEmailWithHash,
+  findUserById,
+  findUserOrganizations,
+  insertUser,
+} from '../repositories/userRepository.js';
 
-const createUser = async (firstname, lastname, username, hashedPassword) => {
-  const { rows } = await pool.query(
-    `INSERT INTO users (firstname, lastname, username, password)
-     VALUES ($1, $2, $3, $4)
-     RETURNING id, firstname, lastname, username, role, created_at`,
-    [firstname ?? null, lastname ?? null, username, hashedPassword]
+const BCRYPT_ROUNDS = 10;
+
+const signAccessToken = ({ id, email, activeOrganizationId = null }) => {
+  if (!process.env.JWT_SECRET) {
+    throw new Error('JWT_SECRET is not defined in .env');
+  }
+
+  return jwt.sign(
+    {
+      id,
+      email,
+      activeOrganizationId,
+    },
+    process.env.JWT_SECRET,
+    { expiresIn: process.env.JWT_EXPIRES_IN || '1h' }
   );
-  return rows[0];
+};
+
+const handleAuthPgError = (res, error, operation) => {
+  if (error?.code === '22P02') {
+    return res.status(400).json({
+      message: 'Bad Request: Invalid UUID format.',
+      code: 400,
+    });
+  }
+
+  if (error?.code === '23505') {
+    return res.status(409).json({
+      message: 'Conflict: An account with this email already exists.',
+      code: 409,
+    });
+  }
+
+  console.error(`authController.${operation} error:`, error);
+  return res.status(500).json({
+    message: 'Internal Server Error: An unexpected error occurred.',
+    code: 500,
+  });
 };
 
 export const registerUser = async (req, res) => {
   try {
-    const { firstname, lastname, username, password, confirmPassword } =
-      req.body;
+    const { firstname, lastname, email, password } = req.body;
+    const passwordHash = await bcrypt.hash(password, BCRYPT_ROUNDS);
 
-    if (!username || !password || !confirmPassword) {
-      return res.status(400).json({
-        message: 'Please provide username, password, and confirmPassword.',
-        code: 400,
-      });
-    }
-
-    if (password !== confirmPassword) {
-      return res.status(400).json({
-        message: 'Passwords do not match.',
-        code: 400,
-      });
-    }
-
-    const existingUser = await pool.query(
-      'SELECT id FROM users WHERE username = $1',
-      [username]
-    );
-    if (existingUser.rows.length > 0) {
-      return res.status(409).json({
-        message: 'User already exists.',
-        code: 409,
-      });
-    }
-
-    const hashedPassword = await bcrypt.hash(password, 10);
-    const newUser = await createUser(
+    const newUser = await insertUser({
       firstname,
       lastname,
-      username,
-      hashedPassword
-    );
+      email,
+      passwordHash,
+    });
+
+    const token = signAccessToken({
+      id: newUser.id,
+      email: newUser.email,
+      activeOrganizationId: null,
+    });
 
     return res.status(201).json({
-      message: `User ${newUser.username} created successfully.`,
+      message: 'User registered successfully.',
+      token,
       user: newUser,
+      organizations: [],
+      activeOrganizationId: null,
     });
   } catch (error) {
-    if (error?.code === '23505') {
-      return res.status(409).json({
-        message: 'User already exists.',
-        code: 409,
-      });
-    }
-
-    console.error('Registration error:', error);
-    return res.status(500).json({
-      message: 'Internal server error',
-      code: 500,
-    });
+    return handleAuthPgError(res, error, 'registerUser');
   }
 };
 
 export const logInUser = async (req, res) => {
   try {
-    const { username, password } = req.body;
-    if (!username || !password) {
-      return res.status(400).json({
-        message: 'Please provide username and password.',
-        code: 400,
-      });
-    }
+    const { email, password } = req.body;
+    const userRecord = await findUserByEmailWithHash(email);
 
-    const userResult = await pool.query(
-      `SELECT id, firstname, lastname, username, password, role, created_at
-       FROM users
-       WHERE username = $1`,
-      [username]
-    );
-
-    if (userResult.rows.length === 0) {
-      return res.status(404).json({
-        message: "The user doesn't exist.",
-        code: 404,
-      });
-    }
-
-    const userRecord = userResult.rows[0];
-    const isMatch = await bcrypt.compare(password, userRecord.password);
-    if (!isMatch) {
+    if (!userRecord) {
       return res.status(401).json({
-        message: 'Invalid credentials.',
+        message: 'Invalid email or password.',
         code: 401,
       });
     }
 
-    if (!process.env.JWT_SECRET) {
-      throw new Error('JWT_SECRET is not defined in .env');
+    const isMatch = await bcrypt.compare(password, userRecord.password_hash);
+    if (!isMatch) {
+      return res.status(401).json({
+        message: 'Invalid email or password.',
+        code: 401,
+      });
     }
 
-    const orgMembership = await pool.query(
-      `SELECT organization_id
-       FROM organization_members
-       WHERE user_id = $1
-       ORDER BY created_at ASC
-       LIMIT 1`,
-      [userRecord.id]
-    );
-    const activeOrganizationId =
-      orgMembership.rows[0]?.organization_id ?? null;
+    const organizations = await findUserOrganizations(userRecord.id);
+    const activeOrganizationId = organizations[0]?.organization_id ?? null;
 
-    const token = jwt.sign(
-      {
-        id: userRecord.id,
-        role: userRecord.role,
-        activeOrganizationId,
-      },
-      process.env.JWT_SECRET,
-      { expiresIn: '1h' }
-    );
+    const token = signAccessToken({
+      id: userRecord.id,
+      email: userRecord.email,
+      activeOrganizationId,
+    });
 
-    const { password: _removed, ...safeUser } = userRecord;
+    const { password_hash: _removed, ...safeUser } = userRecord;
 
     return res.status(200).json({
-      token,
-      user: {
-        ...safeUser,
-        activeOrganizationId,
-      },
       message: 'You have successfully logged in.',
+      token,
+      user: safeUser,
+      organizations,
+      activeOrganizationId,
     });
   } catch (error) {
-    console.error('Login error:', error);
-    return res.status(500).json({
-      message: 'Internal server error',
-      code: 500,
-    });
+    return handleAuthPgError(res, error, 'logInUser');
   }
 };
 
 export const getMe = async (req, res) => {
   try {
-    const user = await pool.query(
-      'SELECT id, firstname, lastname, username, role, created_at FROM users WHERE id = $1',
-      [req.user.id]
-    );
+    const [user, organizations] = await Promise.all([
+      findUserById(req.user.id),
+      findUserOrganizations(req.user.id),
+    ]);
 
-    if (user.rows.length === 0) {
+    if (!user) {
       return res.status(404).json({
         message: 'User not found.',
         code: 404,
       });
     }
 
+    const activeOrganizationId =
+      req.user.activeOrganizationId ??
+      organizations[0]?.organization_id ??
+      null;
+
     return res.status(200).json({
-      ...user.rows[0],
-      activeOrganizationId: req.user.activeOrganizationId ?? null,
+      user,
+      organizations,
+      activeOrganizationId,
     });
   } catch (error) {
-    if (error?.code === '22P02') {
-      return res.status(400).json({
-        message: 'Invalid user ID.',
-        code: 400,
-      });
-    }
-
-    console.error('getMe error:', error);
-    return res.status(500).json({
-      message: 'Internal server error',
-      code: 500,
-    });
+    return handleAuthPgError(res, error, 'getMe');
   }
 };

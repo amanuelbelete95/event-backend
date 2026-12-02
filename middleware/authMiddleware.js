@@ -32,7 +32,7 @@ export const authenticate = (req, res, next) => {
 
   try {
     const decoded = jwt.verify(token, process.env.JWT_SECRET);
-    if (!decoded?.id || !isValidUuidV4(decoded.id)) {
+    if (!decoded?.id || !isValidUuidV4(decoded.id) || typeof decoded.email !== 'string') {
       return res.status(401).json({
         message: 'Unauthorized: Invalid user identity in token.',
         code: 401,
@@ -41,7 +41,7 @@ export const authenticate = (req, res, next) => {
 
     req.user = {
       id: decoded.id,
-      role: decoded.role ?? 'user',
+      email: decoded.email,
       activeOrganizationId: decoded.activeOrganizationId ?? null,
     };
 
