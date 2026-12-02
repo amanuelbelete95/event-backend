@@ -1,6 +1,7 @@
-import cors from 'cors';
 import 'dotenv/config';
+import cors from 'cors';
 import express from 'express';
+import { ensureDatabaseSchema } from './db.js';
 import authRoutes from './routes/authRoutes.js';
 import eventRoutes from './routes/eventRoutes.js';
 import organizationRoutes from './routes/organizationRoutes.js';
@@ -19,10 +20,20 @@ app.use('/api/users', userRoutes);
 // Organization & RBAC routes
 app.use('/api/organizations', organizationRoutes);
 
-
+// Multi-tenant Event & Registration routes
 app.use('/api/events', eventRoutes);
 app.use('/api', registrationRoutes);
 
-app.listen(PORT, () => {
-  console.log('Server has started');
-});
+const startServer = async () => {
+  try {
+    await ensureDatabaseSchema();
+    app.listen(PORT, () => {
+      console.log(`Server has started on port ${PORT}`);
+    });
+  } catch (error) {
+    console.error('Failed to initialize database schema:', error);
+    process.exit(1);
+  }
+};
+
+startServer();
