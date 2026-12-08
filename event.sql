@@ -94,3 +94,24 @@ CREATE INDEX IF NOT EXISTS idx_events_organization_id ON events(organization_id)
 CREATE INDEX IF NOT EXISTS idx_events_deadline ON events(deadline);
 CREATE INDEX IF NOT EXISTS idx_registrations_event_id ON registrations(event_id);
 CREATE INDEX IF NOT EXISTS idx_registrations_phone_number ON registrations(phone_number);
+
+-- Idempotent column migrations for pre-existing tables
+ALTER TABLE IF EXISTS organizations
+  ADD COLUMN IF NOT EXISTS slug TEXT,
+  ADD COLUMN IF NOT EXISTS is_verified BOOLEAN NOT NULL DEFAULT FALSE,
+  ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1
+    FROM information_schema.columns
+    WHERE table_schema = current_schema()
+      AND table_name = 'organizations'
+      AND column_name = 'contact_phone'
+      AND is_nullable = 'NO'
+  ) THEN
+    ALTER TABLE organizations ALTER COLUMN contact_phone DROP NOT NULL;
+  END IF;
+END $$;

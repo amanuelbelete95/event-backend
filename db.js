@@ -48,6 +48,20 @@ export const ensureDatabaseSchema = async () => {
       ADD COLUMN IF NOT EXISTS checked_in_by UUID REFERENCES users(id) ON DELETE SET NULL,
       ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+
+    DO $$
+    BEGIN
+      IF EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = current_schema()
+          AND table_name = 'organizations'
+          AND column_name = 'contact_phone'
+          AND is_nullable = 'NO'
+      ) THEN
+        ALTER TABLE organizations ALTER COLUMN contact_phone DROP NOT NULL;
+      END IF;
+    END $$;
   `);
 };
 
