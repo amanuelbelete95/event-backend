@@ -24,7 +24,7 @@ const handleOrganizationPgError = (res, error, operation) => {
     });
   }
 
-  if (error?.code === '23503' || error?.code === '23514') {
+  if (error?.code === '23502' || error?.code === '23503' || error?.code === '23514') {
     return res.status(400).json({
       message: 'Bad Request: Operation violates database constraints.',
       code: 400,
