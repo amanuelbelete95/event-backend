@@ -3,7 +3,6 @@ import pool from '../db.js';
 const EVENT_COLUMNS = `
   id,
   organization_id,
-  created_by,
   title,
   location,
   description,
@@ -24,7 +23,6 @@ const UPDATABLE_FIELDS = [
 
 export const insertEvent = async ({
   organizationId,
-  createdBy,
   title,
   location,
   description = null,
@@ -34,18 +32,16 @@ export const insertEvent = async ({
   const { rows } = await pool.query(
     `INSERT INTO events (
        organization_id,
-       created_by,
        title,
        location,
        description,
        deadline,
        capacity
      )
-     VALUES ($1, $2, $3, $4, $5, $6, $7)
+     VALUES ($1,  $2, $3, $4, $5, $6)
      RETURNING ${EVENT_COLUMNS}`,
     [
       organizationId,
-      createdBy,
       title,
       location,
       description ?? null,
